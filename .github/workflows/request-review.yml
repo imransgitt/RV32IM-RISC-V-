@@ -1,0 +1,51 @@
+name: Request review
+on:
+  push:
+    paths: [REVIEW.md]
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      REVIEWER: imransgitt
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq iverilog
+      - name: Check the build and open or update the review issue
+        run: |
+          mapfile -d '' FILES < <(find . \( -name '*.v' -o -name '*.sv' \) -print0)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            RESULT="No Verilog files found"
+          elif iverilog -g2012 -o /dev/null "${FILES[@]}" > build.log 2>&1; then
+            RESULT="Compiles"
+          else
+            RESULT="Does NOT compile"
+          fi
+          {
+            echo "@$REVIEWER a review is requested."
+            echo
+            echo "Commit: $GITHUB_SHA"
+            echo "Automatic check: $RESULT"
+            if [ -s build.log ]; then echo '```'; head -n 30 build.log; echo '```'; fi
+            echo
+            cat REVIEW.md 2>/dev/null || echo "REVIEW.md is missing."
+          } > body.md
+
+          for L in "Submitted" "In review" "Changes suggested" "Resubmitted" "Reviewed"; do
+            gh label create "$L" --force
+          done
+
+          N=$(gh issue list --state open --json number,title \
+            --jq '[.[] | select(.title | startswith("[Review]"))][0].number // empty')
+          if [ -z "$N" ]; then
+            URL=$(gh issue create --title "[Review] $GITHUB_REPOSITORY" --label Submitted --body-file body.md)
+            gh issue edit "$URL" --add-assignee "$REVIEWER" || true
+          else
+            gh issue comment "$N" --body-file body.md
+            gh issue edit "$N" --add-label Resubmitted --remove-label "Submitted,In review,Changes suggested"
+          fi
